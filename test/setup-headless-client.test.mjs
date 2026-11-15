@@ -5,6 +5,7 @@ import {
   DEFAULT_TAG,
   compareFileSets,
   deriveDaemonSettings,
+  main,
   parseArgs,
   parseLs,
   renderUnit,
@@ -168,4 +169,51 @@ test('uninstall removes state and never touches the vault', async () => {
   assert.ok(adapter.calls.some((call) => /systemctl --user disable --now livesync-cli/.test(call)));
   assert.equal(adapter.files.has('/s/.livesync/settings.json'), false);
   assert.equal(adapter.calls.some((call) => call.includes('/v/')), false);
+});
+
+function captureIo() {
+  const out = [];
+  const err = [];
+  return { out, err, io: { log: (line) => out.push(line), error: (line) => err.push(line) } };
+}
+
+test('main prints usage for --help and changes nothing', async () => {
+  const adapter = fakeAdapter();
+  const { io, out } = captureIo();
+  const code = await main(['--help'], adapter, io);
+  assert.equal(code, 0);
+  assert.match(out.join('\n'), /--vault/);
+  assert.equal(adapter.calls.length, 0);
+});
+
+test('main requires a vault', async () => {
+  const { io, err } = captureIo();
+  const code = await main([], fakeAdapter(), io);
+  assert.equal(code, 1);
+  assert.match(err.join('\n'), /--vault/);
+});
+
+test('main with --print prints the plan without side effects', async () => {
+  const adapter = fakeAdapter();
+  const { io, out } = captureIo();
+  const code = await main(['--vault', '/v', '--print'], adapter, io);
+  assert.equal(code, 0);
+  assert.match(out.join('\n'), /settings\.json/);
+  assert.equal(adapter.calls.length, 0);
+});
+
+test('main runs setup and reports success', async () => {
+  const adapter = fakeAdapter();
+  const { io } = captureIo();
+  const code = await main(['--vault', '/v'], adapter, io);
+  assert.equal(code, 0);
+  assert.ok(adapter.calls.includes('systemctl --user enable --now livesync-cli'));
+});
+
+test('main reports a failure without leaking a secret', async () => {
+  const adapter = fakeAdapter({ readVaultData: async () => ({ liveSync: true }) });
+  const { io, err } = captureIo();
+  const code = await main(['--vault', '/v'], adapter, io);
+  assert.equal(code, 1);
+  assert.match(err.join('\n'), /LiveSync/);
 });

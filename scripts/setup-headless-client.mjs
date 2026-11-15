@@ -1,12 +1,15 @@
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, userInfo } from 'node:os';
+import { basename, dirname, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   configPassphrase,
   decryptValue,
   isEncryptedBlob,
   parseRemote,
 } from './livesync-config.mjs';
-import { flagValue } from './livesync-cli.mjs';
+import { flagValue, isObsidianRunning } from './livesync-cli.mjs';
 
 const CUSTOM_PASSPHRASE_HINT =
   "the vault's LiveSync secrets could not be decrypted — it uses a custom config passphrase; create a Setup URI in the plugin and import that instead";
@@ -282,4 +285,129 @@ export async function runUninstall(args, adapter) {
   await adapter.rm(paths.binPath);
   await adapter.rm(paths.libDir);
   return { changed: true };
+}
+
+const VAULT_SKIP_DIRS = new Set(['.obsidian', '.livesync', '.git', '.trash']);
+
+function dataFilePath(vaultDir) {
+  return join(vaultDir, '.obsidian', 'plugins', 'obsidian-livesync', 'data.json');
+}
+
+/**
+ * Lists the vault's own files as vault-relative POSIX paths, skipping the
+ * plugin directory and other dot directories so only real notes are compared.
+ */
+async function listVaultFiles(vaultDir) {
+  const found = [];
+  async function walk(dir) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name.includes('-livesync-v2')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory() && VAULT_SKIP_DIRS.has(entry.name)) continue;
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile()) found.push(relative(vaultDir, full).split(sep).join('/'));
+    }
+  }
+  await walk(vaultDir);
+  return found.sort();
+}
+
+export function realAdapter() {
+  const user = userInfo();
+  return {
+    home: homedir(),
+    nodePath: process.execPath,
+    nodeBinDir: dirname(process.execPath),
+    user: user.username,
+    run: (command, argv = [], options = {}) => {
+      const result = spawnSync(command, argv, { encoding: 'utf8', ...options });
+      return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    },
+    writeFile: async (path, text, options = {}) => {
+      await writeFile(path, text, options.mode ? { mode: options.mode } : undefined);
+    },
+    readFile: (path) => readFile(path, 'utf8'),
+    mkdirp: (path) => mkdir(path, { recursive: true }),
+    rm: (path) => rm(path, { recursive: true, force: true }),
+    exists: async (path) => {
+      try {
+        await stat(path);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    listVaultFiles,
+    readVaultData: async (vaultDir) => JSON.parse(await readFile(dataFilePath(vaultDir), 'utf8')),
+    deriveSettings: deriveDaemonSettings,
+    obsidianRunning: isObsidianRunning,
+  };
+}
+
+const USAGE = `usage: node scripts/setup-headless-client.mjs --vault <dir> [options]
+
+Keep a vault syncing to this Worker with Obsidian closed, by installing the
+upstream headless LiveSync CLI and running it as a systemd user service.
+
+Options:
+  --vault <dir>      Obsidian vault to sync (required)
+  --tag <ref>        upstream CLI tag to build (default ${DEFAULT_TAG})
+  --uninstall        stop the daemon and remove everything it installed
+  --skip-preflight   skip the database-versus-vault file comparison
+  --force            allow setup while the plugin still syncs this vault
+  --no-linger        do not keep the daemon running with no active login
+  --print            print the plan and change nothing
+  --help             show this help`;
+
+export async function main(argv = process.argv.slice(2), adapter = realAdapter(), io = console) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    io.error(error.message);
+    return 1;
+  }
+
+  if (args.help) {
+    for (const line of USAGE.split('\n')) io.log(line);
+    return 0;
+  }
+  if (!args.vaultDir) {
+    io.error('a vault directory is required (--vault <dir>)');
+    return 1;
+  }
+
+  try {
+    if (args.print) {
+      const data = await adapter.readVaultData(args.vaultDir);
+      const derive = adapter.deriveSettings ?? deriveDaemonSettings;
+      const { connectionSource } = await derive(data);
+      const stateDir = resolveStateDir(args.vaultDir, { dataHome: adapter.dataHome });
+      for (const step of setupPlan({ vaultDir: args.vaultDir, stateDir, tag: args.tag, connectionSource })) {
+        io.log(step);
+      }
+      return 0;
+    }
+
+    if (args.uninstall) {
+      await runUninstall(args, adapter);
+      io.log('Removed the headless LiveSync client. Re-enable LiveSync in the Obsidian plugin to sync with the app again.');
+      return 0;
+    }
+
+    const { steps } = await runSetup(args, adapter);
+    for (const step of steps) io.log(step);
+    io.log('The daemon is running. Review `systemctl --user status livesync-cli`, then turn off LiveSync in this vault\'s Observable plugin so only one client writes it.');
+    return 0;
+  } catch (error) {
+    io.error(error.message);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then((code) => {
+    process.exitCode = code;
+  });
 }

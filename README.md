@@ -27,6 +27,7 @@ Based on [`robince/cloudflare-obsidian-livesync-mcp`](https://github.com/robince
 | `scripts/generate-setup-uri.sh` + `npm run setup:uri` | Produces the `obsidian://setuplivesync?...` URI needed by the plugin's onboarding wizard. |
 | `docs/credentials.md` | Which values you choose, which are generated from a vault, and how to make each one. |
 | `scripts/upstream-sync.mjs` + `upstream.json` | Shows what changed upstream since the pinned snapshot and ports single files. See [docs/upstream-sync.md](docs/upstream-sync.md). |
+| `scripts/setup-headless-client.mjs` + `npm run headless:setup` | Runs the upstream headless LiveSync CLI as a systemd user service so a vault keeps syncing with Obsidian closed. See [docs/headless-client.md](docs/headless-client.md). |
 | `wrangler.jsonc` with `crons: []` | The alarm replaces the cron trigger; add a cron only if you prefer it. |
 
 ## How it works
