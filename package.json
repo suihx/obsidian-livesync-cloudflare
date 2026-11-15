@@ -69,7 +69,7 @@
     "test:diagnostics": "node --test test/diagnostics.test.mjs",
     "deploy:storage:template": "node scripts/deploy-storage.mjs wrangler.jsonc \"\"",
     "test:deploy": "node --test test/deploy-storage.test.mjs",
-    "test:secrets": "node --test test/livesync-config.test.mjs test/rotate-password.test.mjs test/check-secrets.test.mjs test/livesync-cli.test.mjs test/fetch-setup-page.test.mjs test/vault-doctor.test.mjs",
+    "test:secrets": "node --test test/livesync-config.test.mjs test/rotate-password.test.mjs test/check-secrets.test.mjs test/livesync-cli.test.mjs test/fetch-setup-page.test.mjs test/vault-doctor.test.mjs test/setup-headless-client.test.mjs",
     "setup:uri": "./scripts/generate-setup-uri.sh",
     "rotate:password": "node scripts/rotate-password.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
