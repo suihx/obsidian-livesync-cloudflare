@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
+  compareFileSets,
   deriveDaemonSettings,
+  parseLs,
   renderUnit,
   renderWrapper,
   resolveStateDir,
@@ -70,4 +72,20 @@ test('the unit runs the wrapper against the state dir and vault', () => {
   assert.match(unit, /Restart=on-failure/);
   assert.match(unit, /Environment=PATH=\/opt\/node\/bin:/);
   assert.match(unit, /WantedBy=default.target/);
+});
+
+test('parses ls output to bare paths', () => {
+  assert.deepEqual(parseLs('a.md\t10\t1\t2-abc\nfolder/b.md\t20\t3\t4-def*\n'), ['a.md', 'folder/b.md']);
+});
+
+test('flags database files that are not in the vault', () => {
+  const report = compareFileSets(['a.md', 'x.md'], ['a.md']);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.foreign, ['x.md']);
+});
+
+test('passes when the database is a subset of the vault', () => {
+  const report = compareFileSets(['a.md'], ['a.md', 'b.md']);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.missing, ['b.md']);
 });

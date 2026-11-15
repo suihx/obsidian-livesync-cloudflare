@@ -129,3 +129,20 @@ Environment=PATH=${nodeBinDir}:/usr/local/bin:/usr/bin:/bin
 WantedBy=default.target
 `;
 }
+
+export function parseLs(stdout) {
+  return String(stdout)
+    .split('\n')
+    .map((line) => line.split('\t')[0].trim())
+    .filter((line) => line.length > 0);
+}
+
+const normalizePath = (value) => value.replace(/^\.\//, '');
+
+export function compareFileSets(dbPaths, vaultPaths) {
+  const vault = new Set(vaultPaths.map(normalizePath));
+  const database = new Set(dbPaths.map(normalizePath));
+  const foreign = [...database].filter((path) => !vault.has(path)).sort();
+  const missing = [...vault].filter((path) => !database.has(path)).sort();
+  return { ok: foreign.length === 0, foreign, missing };
+}
