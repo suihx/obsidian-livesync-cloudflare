@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
+  DEFAULT_TAG,
   compareFileSets,
   deriveDaemonSettings,
+  parseArgs,
   parseLs,
   renderUnit,
   renderWrapper,
   resolveStateDir,
+  setupPlan,
 } from '../scripts/setup-headless-client.mjs';
 import { makeVault } from './helpers/vault-fixture.mjs';
 
@@ -88,4 +91,19 @@ test('passes when the database is a subset of the vault', () => {
   const report = compareFileSets(['a.md'], ['a.md', 'b.md']);
   assert.equal(report.ok, true);
   assert.deepEqual(report.missing, ['b.md']);
+});
+
+test('parses the vault flag and defaults', () => {
+  const args = parseArgs(['--vault', '/v']);
+  assert.equal(args.vaultDir, '/v');
+  assert.equal(args.tag, DEFAULT_TAG);
+  assert.equal(args.uninstall, false);
+  assert.throws(() => parseArgs(['--nope']), /unknown argument/);
+});
+
+test('the plan names every side effect without performing one', () => {
+  const steps = setupPlan({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50', connectionSource: 'legacy' });
+  assert.ok(steps.some((step) => /settings\.json/.test(step)));
+  assert.ok(steps.some((step) => /systemctl --user enable --now livesync-cli/.test(step)));
+  assert.ok(steps.some((step) => /loginctl enable-linger/.test(step)));
 });

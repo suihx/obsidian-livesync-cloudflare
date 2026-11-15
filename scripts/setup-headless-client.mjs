@@ -6,6 +6,7 @@ import {
   isEncryptedBlob,
   parseRemote,
 } from './livesync-config.mjs';
+import { flagValue } from './livesync-cli.mjs';
 
 const CUSTOM_PASSPHRASE_HINT =
   "the vault's LiveSync secrets could not be decrypted — it uses a custom config passphrase; create a Setup URI in the plugin and import that instead";
@@ -145,4 +146,44 @@ export function compareFileSets(dbPaths, vaultPaths) {
   const foreign = [...database].filter((path) => !vault.has(path)).sort();
   const missing = [...vault].filter((path) => !database.has(path)).sort();
   return { ok: foreign.length === 0, foreign, missing };
+}
+
+export const DEFAULT_TAG = '1.0.50';
+
+export function parseArgs(argv) {
+  const args = {
+    vaultDir: '',
+    tag: DEFAULT_TAG,
+    uninstall: false,
+    skipPreflight: false,
+    force: false,
+    print: false,
+    noLinger: false,
+    help: false,
+  };
+  for (let index = 0; index < argv.length; index++) {
+    const flag = argv[index];
+    if (flag === '--vault') { args.vaultDir = flagValue(argv, index, flag); index++; }
+    else if (flag === '--tag') { args.tag = flagValue(argv, index, flag); index++; }
+    else if (flag === '--uninstall') args.uninstall = true;
+    else if (flag === '--skip-preflight') args.skipPreflight = true;
+    else if (flag === '--force') args.force = true;
+    else if (flag === '--print') args.print = true;
+    else if (flag === '--no-linger') args.noLinger = true;
+    else if (flag === '--help' || flag === '-h') args.help = true;
+    else throw new Error(`unknown argument: ${flag}`);
+  }
+  return args;
+}
+
+export function setupPlan({ vaultDir, stateDir, tag, connectionSource }) {
+  return [
+    `Derive daemon settings from ${vaultDir} (connection from ${connectionSource}).`,
+    `Install the headless CLI at tag ${tag} if it is not already present.`,
+    `Write daemon settings to ${stateDir}/.livesync/settings.json (mode 0600).`,
+    'Preflight: sync the daemon database, then compare its files with the vault.',
+    'Write the livesync-cli systemd user unit and run systemctl --user daemon-reload.',
+    'systemctl --user enable --now livesync-cli',
+    'loginctl enable-linger (keeps the daemon running without an active login).',
+  ];
 }
