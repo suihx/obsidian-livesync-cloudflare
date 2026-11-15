@@ -7,7 +7,6 @@ import {
   configPassphrase,
   decryptValue,
   isEncryptedBlob,
-  parseRemote,
 } from './livesync-config.mjs';
 import { flagValue, isObsidianRunning } from './livesync-cli.mjs';
 
@@ -15,92 +14,45 @@ const CUSTOM_PASSPHRASE_HINT =
   "the vault's LiveSync secrets could not be decrypted — it uses a custom config passphrase; create a Setup URI in the plugin and import that instead";
 
 /**
- * Turns a vault's plugin `data.json` into headless-CLI settings with the
- * secrets in plaintext. The plugin stores those secrets under a fixed default
- * config passphrase, so they can be recovered without Obsidian and without
- * asking the operator for anything.
+ * Turns a vault's plugin `data.json` into daemon settings. The CLI decrypts the
+ * vault's own protected fields with its fixed default passphrase (the default
+ * `configPassphraseStore` resolves to `*` + salt), so the encrypted blobs are
+ * kept exactly as the plugin saved them — including the version-1 identity,
+ * which the CLI derives by decrypting `encryptedIdDerivationKey` itself. This
+ * means no secret is written in plaintext and the E2EE settings cannot drift
+ * from the vault.
  */
 export async function deriveDaemonSettings(data, { decrypt = decryptValue } = {}) {
   if (!isEncryptedBlob(data?.encryptedPassphrase)) {
     throw new Error('this vault has no LiveSync configuration');
   }
   const config = configPassphrase(data);
-  const open = async (value) => {
-    try {
-      return await decrypt(value, config);
-    } catch {
-      throw new Error(CUSTOM_PASSPHRASE_HINT);
-    }
-  };
-
-  const e2eePassphrase = await open(data.encryptedPassphrase);
-  const idDerivationKey = isEncryptedBlob(data.encryptedIdDerivationKey)
-    ? await open(data.encryptedIdDerivationKey)
-    : '';
-  const connection = await resolveConnection(data, open);
+  try {
+    await decrypt(data.encryptedPassphrase, config);
+  } catch {
+    throw new Error(CUSTOM_PASSPHRASE_HINT);
+  }
+  if (data.idDerivationVersion === 1 && !isEncryptedBlob(data.encryptedIdDerivationKey)) {
+    throw new Error('this vault has no usable LiveSync identity (idDerivationKey)');
+  }
 
   const settings = { ...data };
-  settings.couchDB_URI = `https://${connection.host}`;
-  settings.couchDB_USER = connection.user;
-  settings.couchDB_PASSWORD = connection.password;
-  settings.couchDB_DBNAME = connection.database;
-  settings.passphrase = e2eePassphrase;
-  settings.idDerivationKey = idDerivationKey;
-  settings.encrypt = true;
   settings.liveSync = true;
   settings.isConfigured = true;
   settings.usePluginSync = false;
   settings.configPassphraseStore = '';
-  settings.encryptedPassphrase = '';
-  settings.encryptedIdDerivationKey = '';
-  settings.encryptedCouchDBConnection = '';
-  settings.remoteConfigurations = {};
-  settings.activeConfigurationId = '';
+  settings.passphrase = data.passphrase ?? '';
+  settings.idDerivationKey = data.idDerivationKey ?? '';
 
-  return { settings, connectionSource: connection.source };
+  return { settings, connectionSource: connectionSourceOf(data) };
 }
 
-function databaseFromRemote(parts) {
-  const named = new URLSearchParams(parts.search ?? '').get('db');
-  return named || (parts.pathname ?? '').replace(/^\/+|\/+$/g, '') || 'vault';
-}
-
-async function resolveConnection(data, open) {
+function connectionSourceOf(data) {
   const activeId = data.activeConfigurationId;
   const entry = activeId ? data.remoteConfigurations?.[activeId] : undefined;
-  if (entry && typeof entry.uri === 'string') {
-    let uri;
-    try {
-      uri = isEncryptedBlob(entry.uri) ? await open(entry.uri) : entry.uri;
-    } catch {
-      uri = '';
-    }
-    if (uri.startsWith('sls+')) {
-      const parts = parseRemote(uri);
-      return {
-        host: parts.host,
-        user: parts.user,
-        password: parts.password,
-        database: databaseFromRemote(parts),
-        source: 'remoteConfigurations',
-      };
-    }
-  }
-
-  if (isEncryptedBlob(data.encryptedCouchDBConnection)) {
-    const legacy = JSON.parse(await open(data.encryptedCouchDBConnection));
-    if (legacy && typeof legacy.couchDB_URI === 'string') {
-      return {
-        host: new URL(legacy.couchDB_URI).host,
-        user: legacy.couchDB_USER ?? '',
-        password: legacy.couchDB_PASSWORD ?? '',
-        database: legacy.couchDB_DBNAME || 'vault',
-        source: 'legacy',
-      };
-    }
-  }
-
-  throw new Error('this vault has no usable LiveSync remote connection');
+  return entry && typeof entry.uri === 'string' && entry.uri.length > 0
+    ? 'remoteConfigurations'
+    : 'legacy';
 }
 
 export function resolveStateDir(vaultDir, { dataHome } = {}) {
@@ -248,8 +200,14 @@ export async function runSetup(args, adapter) {
   steps.push(`Wrote daemon settings to ${settingsPath}.`);
 
   if (!args.skipPreflight) {
-    await adapter.run(paths.binPath, [stateDir, 'sync']);
+    const synced = await adapter.run(paths.binPath, [stateDir, 'sync']);
+    if (synced.status !== 0) {
+      throw new Error('the headless client could not reach the server during preflight (sync failed); nothing was enabled');
+    }
     const listed = await adapter.run(paths.binPath, [stateDir, 'ls']);
+    if (listed.status !== 0) {
+      throw new Error('the headless client could not list its database during preflight (ls failed); nothing was enabled');
+    }
     const report = compareFileSets(parseLs(listed.stdout), await adapter.listVaultFiles(args.vaultDir));
     if (!report.ok) {
       throw new Error(`the daemon database holds ${report.foreign.length} file(s) that are not in the vault (e.g. ${report.foreign.slice(0, 3).join(', ')}); refusing to start`);
@@ -398,7 +356,7 @@ export async function main(argv = process.argv.slice(2), adapter = realAdapter()
 
     const { steps } = await runSetup(args, adapter);
     for (const step of steps) io.log(step);
-    io.log('The daemon is running. Review `systemctl --user status livesync-cli`, then turn off LiveSync in this vault\'s Observable plugin so only one client writes it.');
+    io.log('The daemon is running. Review `systemctl --user status livesync-cli`, then turn off LiveSync in this vault\'s Obsidian plugin so only one client writes it.');
     return 0;
   } catch (error) {
     io.error(error.message);

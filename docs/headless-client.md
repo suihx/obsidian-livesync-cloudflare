@@ -8,11 +8,14 @@ keeps syncing with Obsidian never running.
 
 ## What it does
 
-1. Recovers the vault's LiveSync settings — the CouchDB connection, the E2EE
-   passphrase, and the id-derivation key — from the vault's own plugin
-   `data.json`. Nothing is retyped and Obsidian is never needed: the plugin
-   encrypts those fields with a fixed default config passphrase that the script
-   already knows how to open.
+1. Builds the daemon's settings from the vault's own plugin `data.json`.
+   Nothing is retyped and Obsidian is never needed: the plugin encrypts its
+   sensitive fields with a fixed default config passphrase, which the CLI also
+   resolves to the same default, so those fields are kept **encrypted** and the
+   daemon decrypts them itself. The script only verifies that the default
+   passphrase works, so a vault that uses a custom config passphrase is refused
+   rather than silently broken. (No passphrase, password, or key is ever written
+   in plaintext.)
 2. Builds the upstream `self-hosted-livesync-cli` from source at a pinned tag
    and installs it under `~/.local`.
 3. Writes the daemon's own settings (mode `0600`) and a systemd **user** unit,

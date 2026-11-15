@@ -19,29 +19,30 @@ import { makeVault } from './helpers/vault-fixture.mjs';
 
 const dataOf = async (vault) => JSON.parse(await readFile(vault.dataPath, 'utf8'));
 
-test('derives plaintext settings from a modern remote configuration', async () => {
+test('derives daemon settings that keep the vault encrypted secrets', async () => {
   const vault = await makeVault();
-  const { settings, connectionSource } = await deriveDaemonSettings(await dataOf(vault));
+  const data = await dataOf(vault);
+  const { settings, connectionSource } = await deriveDaemonSettings(data);
   assert.equal(connectionSource, 'remoteConfigurations');
-  assert.equal(settings.couchDB_URI, 'https://host.test');
-  assert.equal(settings.couchDB_USER, 'admin');
-  assert.equal(settings.couchDB_PASSWORD, vault.password);
-  assert.equal(settings.couchDB_DBNAME, 'vault');
-  assert.equal(settings.passphrase, vault.e2eePassphrase);
-  assert.equal(settings.idDerivationKey, vault.idDerivationKey);
-  assert.equal(settings.encryptedPassphrase, '');
-  assert.equal(settings.encryptedCouchDBConnection, '');
-  assert.equal(settings.encryptedIdDerivationKey, '');
+  // A version-1 identity is derived by the CLI decrypting this blob itself, so
+  // it must be preserved, not replaced with a plaintext key.
+  assert.equal(settings.encryptedIdDerivationKey, data.encryptedIdDerivationKey);
+  assert.equal(settings.encryptedPassphrase, data.encryptedPassphrase);
+  assert.equal(settings.configPassphraseStore, '');
+  assert.equal(settings.passphrase, '');
+  assert.equal(settings.idDerivationKey, '');
   assert.equal(settings.liveSync, true);
   assert.equal(settings.isConfigured, true);
+  assert.equal(settings.usePluginSync, false);
 });
 
-test('falls back to the legacy connection without an active remote', async () => {
+test('keeps the legacy connection and reports it as the source', async () => {
   const vault = await makeVault({ activeConfigurationId: '' });
-  const { settings, connectionSource } = await deriveDaemonSettings(await dataOf(vault));
+  const data = await dataOf(vault);
+  const { settings, connectionSource } = await deriveDaemonSettings(data);
   assert.equal(connectionSource, 'legacy');
-  assert.equal(settings.couchDB_PASSWORD, vault.password);
-  assert.equal(settings.couchDB_DBNAME, 'vault');
+  assert.equal(settings.encryptedCouchDBConnection, data.encryptedCouchDBConnection);
+  assert.equal(settings.liveSync, true);
 });
 
 test('refuses a vault that uses a custom config passphrase', async () => {
@@ -216,4 +217,30 @@ test('main reports a failure without leaking a secret', async () => {
   const code = await main(['--vault', '/v'], adapter, io);
   assert.equal(code, 1);
   assert.match(err.join('\n'), /LiveSync/);
+});
+
+test('fails the preflight when the sync command exits non-zero', async () => {
+  const adapter = fakeAdapter();
+  adapter.run = (cmd, argv) => {
+    adapter.calls.push([cmd, ...argv].join(' '));
+    return { status: argv.includes('sync') ? 1 : 0, stdout: '', stderr: 'boom' };
+  };
+  await assert.rejects(
+    () => runSetup({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50', force: false }, adapter),
+    /sync|preflight|reach/i,
+  );
+  assert.equal(adapter.calls.some((call) => call.includes('enable --now')), false);
+});
+
+test('fails the preflight when the ls command exits non-zero', async () => {
+  const adapter = fakeAdapter();
+  adapter.run = (cmd, argv) => {
+    adapter.calls.push([cmd, ...argv].join(' '));
+    return { status: argv.includes('ls') ? 1 : 0, stdout: '', stderr: 'boom' };
+  };
+  await assert.rejects(
+    () => runSetup({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50', force: false }, adapter),
+    /ls|preflight|list/i,
+  );
+  assert.equal(adapter.calls.some((call) => call.includes('enable --now')), false);
 });

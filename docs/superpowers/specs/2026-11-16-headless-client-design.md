@@ -97,9 +97,15 @@ still reach the server and every other device.
    - `renderUnit({ bin, stateDir, vaultDir, nodePath })` → unit text.
    - `installSteps(...)` / `uninstallSteps(...)` for the side-effecting parts,
      behind an adapter so tests never touch git, npm, or systemd.
-2. **Secrets:** recovered locally; settings written `0600` to
-   `<stateDir>/.livesync/settings.json`. If the config passphrase is not the
-   default, fall back to approach 2 and say so.
+2. **Secrets:** the vault's protected fields stay **encrypted** in
+   `<stateDir>/.livesync/settings.json` (mode `0600`), and the CLI decrypts them
+   with its own built-in default passphrase (the same one the plugin uses when
+   `configPassphraseStore` is empty). The script only verifies that default
+   works and refuses a vault with a custom config passphrase. (Implementation
+   note: an earlier draft wrote plaintext secrets and a plaintext
+   `idDerivationKey`; the real CLI requires the *encrypted*
+   `encryptedIdDerivationKey` for `idDerivationVersion === 1`, so the encrypted
+   form is both required and safer.)
 3. **Install:** shallow clone upstream at the pinned tag into
    `~/.local/share/src/obsidian-livesync`, `npm install` + CLI build, then place
    a production payload at `~/.local/lib/livesync-cli` and a wrapper at
