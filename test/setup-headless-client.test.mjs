@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { deriveDaemonSettings } from '../scripts/setup-headless-client.mjs';
+import {
+  deriveDaemonSettings,
+  renderUnit,
+  renderWrapper,
+  resolveStateDir,
+} from '../scripts/setup-headless-client.mjs';
 import { makeVault } from './helpers/vault-fixture.mjs';
 
 const dataOf = async (vault) => JSON.parse(await readFile(vault.dataPath, 'utf8'));
@@ -40,4 +45,29 @@ test('refuses a vault that uses a custom config passphrase', async () => {
 
 test('refuses a vault with no LiveSync secrets', async () => {
   await assert.rejects(() => deriveDaemonSettings({}), /LiveSync/i);
+});
+
+test('state dir lives under the data home and is named for the vault', () => {
+  assert.equal(resolveStateDir('/v/notes', { dataHome: '/data' }), '/data/livesync-cli/notes');
+});
+
+test('the wrapper pins an absolute node path', () => {
+  const wrapper = renderWrapper('/opt/node/bin/node', '/lib/dist/index.cjs');
+  assert.match(wrapper, /exec "\/opt\/node\/bin\/node" "\/lib\/dist\/index\.cjs" "\$@"/);
+});
+
+test('the unit runs the wrapper against the state dir and vault', () => {
+  const unit = renderUnit({
+    bin: '/home/u/.local/bin/livesync-cli',
+    stateDir: '/home/u/.local/share/livesync-cli/notes',
+    vaultDir: '/home/u/Documents/notes',
+    nodeBinDir: '/opt/node/bin',
+  });
+  assert.match(
+    unit,
+    /ExecStart=\/home\/u\/\.local\/bin\/livesync-cli \/home\/u\/\.local\/share\/livesync-cli\/notes --vault \/home\/u\/Documents\/notes/,
+  );
+  assert.match(unit, /Restart=on-failure/);
+  assert.match(unit, /Environment=PATH=\/opt\/node\/bin:/);
+  assert.match(unit, /WantedBy=default.target/);
 });

@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
 import {
   configPassphrase,
   decryptValue,
@@ -95,4 +97,35 @@ async function resolveConnection(data, open) {
   }
 
   throw new Error('this vault has no usable LiveSync remote connection');
+}
+
+export function resolveStateDir(vaultDir, { dataHome } = {}) {
+  const root = dataHome ?? (process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'));
+  return join(root, 'livesync-cli', basename(vaultDir));
+}
+
+export function renderWrapper(nodePath, cliJs) {
+  return `#!/usr/bin/env bash\nexec "${nodePath}" "${cliJs}" "$@"\n`;
+}
+
+export function renderUnit({ bin, stateDir, vaultDir, nodeBinDir }) {
+  return `[Unit]
+Description=Self-hosted LiveSync CLI daemon (${basename(vaultDir)})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=${bin} ${stateDir} --vault ${vaultDir}
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+LimitNOFILE=65536
+Environment=PATH=${nodeBinDir}:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
+`;
 }
