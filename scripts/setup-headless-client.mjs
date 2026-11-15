@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   configPassphrase,
   decryptValue,
@@ -186,4 +186,100 @@ export function setupPlan({ vaultDir, stateDir, tag, connectionSource }) {
     'systemctl --user enable --now livesync-cli',
     'loginctl enable-linger (keeps the daemon running without an active login).',
   ];
+}
+
+const CLI_GIT_URL = 'https://github.com/vrtmrz/obsidian-livesync';
+
+function installPaths(adapter) {
+  const home = adapter.home;
+  return {
+    srcDir: join(home, '.local', 'share', 'src', 'obsidian-livesync'),
+    libDir: join(home, '.local', 'lib', 'livesync-cli'),
+    libJs: join(home, '.local', 'lib', 'livesync-cli', 'dist', 'index.cjs'),
+    binPath: join(home, '.local', 'bin', 'livesync-cli'),
+    unitPath: join(home, '.config', 'systemd', 'user', 'livesync-cli.service'),
+  };
+}
+
+async function installCli(args, adapter, paths, steps) {
+  if (await adapter.exists(paths.libJs)) {
+    steps.push('The headless CLI is already installed.');
+    return;
+  }
+  const cliDir = join(paths.srcDir, 'src', 'apps', 'cli');
+  await adapter.mkdirp(paths.libDir);
+  await adapter.run('git', ['clone', '--depth', '1', '--branch', args.tag, CLI_GIT_URL, paths.srcDir]);
+  await adapter.run('npm', ['install', '--no-audit', '--no-fund'], { cwd: paths.srcDir });
+  await adapter.run('npm', ['run', 'build', '-w', 'self-hosted-livesync-cli'], { cwd: paths.srcDir });
+  await adapter.run('rm', ['-rf', join(paths.libDir, 'dist')]);
+  await adapter.run('cp', ['-R', join(cliDir, 'dist'), join(paths.libDir, 'dist')]);
+  await adapter.run('cp', [join(cliDir, 'package.json'), join(paths.libDir, 'package.json')]);
+  await adapter.run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefix', paths.libDir]);
+  const check = await adapter.run(adapter.nodePath, [paths.libJs, '--help']);
+  if (check.status !== 0) throw new Error('the installed headless CLI failed its start-up check');
+  steps.push(`Installed the headless CLI at tag ${args.tag}.`);
+}
+
+export async function runSetup(args, adapter) {
+  const stateDir = args.stateDir ?? resolveStateDir(args.vaultDir, { dataHome: adapter.dataHome });
+  const paths = installPaths(adapter);
+  const steps = [];
+
+  const data = await adapter.readVaultData(args.vaultDir);
+  if (data?.liveSync === true && !args.force) {
+    throw new Error("the vault's Obsidian plugin still has LiveSync enabled - turn it off first (or pass --force) so only one client writes this vault");
+  }
+  if (adapter.obsidianRunning()) {
+    steps.push('Warning: Obsidian is running; close it so the plugin does not write the vault alongside the daemon.');
+  }
+
+  const derive = adapter.deriveSettings ?? deriveDaemonSettings;
+  const { settings } = await derive(data);
+
+  await installCli(args, adapter, paths, steps);
+  await adapter.writeFile(paths.binPath, renderWrapper(adapter.nodePath, paths.libJs), { mode: 0o755 });
+
+  const settingsPath = join(stateDir, '.livesync', 'settings.json');
+  await adapter.mkdirp(join(stateDir, '.livesync'));
+  await adapter.writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+  steps.push(`Wrote daemon settings to ${settingsPath}.`);
+
+  if (!args.skipPreflight) {
+    await adapter.run(paths.binPath, [stateDir, 'sync']);
+    const listed = await adapter.run(paths.binPath, [stateDir, 'ls']);
+    const report = compareFileSets(parseLs(listed.stdout), await adapter.listVaultFiles(args.vaultDir));
+    if (!report.ok) {
+      throw new Error(`the daemon database holds ${report.foreign.length} file(s) that are not in the vault (e.g. ${report.foreign.slice(0, 3).join(', ')}); refusing to start`);
+    }
+    steps.push('Preflight passed: the daemon database is a subset of the vault.');
+  }
+
+  await adapter.mkdirp(dirname(paths.unitPath));
+  await adapter.writeFile(
+    paths.unitPath,
+    renderUnit({ bin: paths.binPath, stateDir, vaultDir: args.vaultDir, nodeBinDir: adapter.nodeBinDir }),
+    { mode: 0o644 },
+  );
+  await adapter.run('systemctl', ['--user', 'daemon-reload']);
+  await adapter.run('systemctl', ['--user', 'enable', '--now', 'livesync-cli']);
+  steps.push('Enabled the livesync-cli systemd user service.');
+
+  if (!args.noLinger) {
+    await adapter.run('loginctl', ['enable-linger', adapter.user]);
+    steps.push('Enabled linger so the daemon runs without an active login.');
+  }
+
+  return { changed: true, steps };
+}
+
+export async function runUninstall(args, adapter) {
+  const stateDir = args.stateDir ?? resolveStateDir(args.vaultDir, { dataHome: adapter.dataHome });
+  const paths = installPaths(adapter);
+  await adapter.run('systemctl', ['--user', 'disable', '--now', 'livesync-cli']);
+  await adapter.rm(paths.unitPath);
+  await adapter.run('systemctl', ['--user', 'daemon-reload']);
+  await adapter.rm(stateDir);
+  await adapter.rm(paths.binPath);
+  await adapter.rm(paths.libDir);
+  return { changed: true };
 }

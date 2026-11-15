@@ -10,6 +10,8 @@ import {
   renderUnit,
   renderWrapper,
   resolveStateDir,
+  runSetup,
+  runUninstall,
   setupPlan,
 } from '../scripts/setup-headless-client.mjs';
 import { makeVault } from './helpers/vault-fixture.mjs';
@@ -106,4 +108,64 @@ test('the plan names every side effect without performing one', () => {
   assert.ok(steps.some((step) => /settings\.json/.test(step)));
   assert.ok(steps.some((step) => /systemctl --user enable --now livesync-cli/.test(step)));
   assert.ok(steps.some((step) => /loginctl enable-linger/.test(step)));
+});
+
+function fakeAdapter(overrides = {}) {
+  const calls = [];
+  const files = new Map();
+  return {
+    calls,
+    files,
+    home: '/home/u',
+    nodePath: '/opt/node/bin/node',
+    nodeBinDir: '/opt/node/bin',
+    user: 'u',
+    run: (cmd, argv) => { calls.push([cmd, ...argv].join(' ')); return { status: 0, stdout: '', stderr: '' }; },
+    writeFile: async (path, text, options = {}) => { files.set(path, { text, mode: options.mode }); },
+    readFile: async (path) => files.get(path)?.text,
+    mkdirp: async () => {},
+    rm: async (path) => {
+      files.delete(path);
+      for (const key of [...files.keys()]) if (key.startsWith(`${path}/`)) files.delete(key);
+    },
+    exists: async (path) => files.has(path),
+    listVaultFiles: async () => ['a.md'],
+    readVaultData: async () => ({ liveSync: false }),
+    deriveSettings: async () => ({ settings: { liveSync: true, isConfigured: true }, connectionSource: 'legacy' }),
+    obsidianRunning: () => false,
+    ...overrides,
+  };
+}
+
+test('writes 0600 settings and enables the unit', async () => {
+  const adapter = fakeAdapter();
+  const { steps } = await runSetup({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50', skipPreflight: true, force: false }, adapter);
+  assert.equal(adapter.files.get('/s/.livesync/settings.json').mode, 0o600);
+  assert.ok(adapter.calls.includes('systemctl --user enable --now livesync-cli'));
+  assert.ok(steps.length > 0);
+});
+
+test('refuses a second writer while the plugin syncs the same vault', async () => {
+  const adapter = fakeAdapter({ readVaultData: async () => ({ liveSync: true }) });
+  await assert.rejects(
+    () => runSetup({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50', skipPreflight: true }, adapter),
+    /plugin|LiveSync/i,
+  );
+});
+
+test('aborts on foreign database files before enabling the unit', async () => {
+  const adapter = fakeAdapter({
+    run: (cmd, argv) => ({ status: 0, stdout: argv.includes('ls') ? 'foreign.md\t1\t0\t1-a\n' : '', stderr: '' }),
+  });
+  await assert.rejects(() => runSetup({ vaultDir: '/v', stateDir: '/s', tag: '1.0.50' }, adapter), /foreign|not in the vault/i);
+  assert.equal(adapter.calls.some((call) => call.includes('enable --now')), false);
+});
+
+test('uninstall removes state and never touches the vault', async () => {
+  const adapter = fakeAdapter();
+  adapter.files.set('/s/.livesync/settings.json', { text: '{}', mode: 0o600 });
+  await runUninstall({ vaultDir: '/v', stateDir: '/s' }, adapter);
+  assert.ok(adapter.calls.some((call) => /systemctl --user disable --now livesync-cli/.test(call)));
+  assert.equal(adapter.files.has('/s/.livesync/settings.json'), false);
+  assert.equal(adapter.calls.some((call) => call.includes('/v/')), false);
 });
