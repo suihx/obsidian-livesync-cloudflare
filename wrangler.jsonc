@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "live",
+  "name": "obsidian-livesync-cloudflare",
   "main": "src/index.ts",
   "alias": {
     "octagonal-wheels/hash/xxhash.js": "./src/livesync-vault/worker-xxhash.ts"
